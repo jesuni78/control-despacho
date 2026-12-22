@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Control de Despacho - Bitnet</title>
+  <style>
+    body { font-family: Arial, sans-serif; margin: 16px; background: #f1f5f9; color: #0f172a; }
+    .toolbar { max-width: 920px; margin: 0 auto 16px; display: flex; gap: 8px; flex-wrap: wrap; align-items: center; background: #fff; padding: 12px; border: 1px solid #cbd5e1; }
+    input, select { padding: 7px 10px; border: 1px solid #94a3b8; font-size: 13px; background: #fff; }
+    button { padding: 8px 12px; border: 0; background: #1e3a8a; color: #fff; font-weight: bold; cursor: pointer; font-size: 13px; }
+    button.sec { background: #334155; }
+    #status { font-size: 13px; margin-left: auto; color: #1e3a8a; }
+    #nota-wrap { background: #fff; border: 1px solid #cbd5e1; max-width: 920px; margin: 0 auto; }
+    @media print {
+      body { background: #fff; margin: 0; }
+      .toolbar { display: none; }
+      #nota-wrap { border: 0; max-width: none; }
+    }
+  </style>
+</head>
+<body>
+  <div class="toolbar">
+    <input id="pedido-id" value="PED-0001" placeholder="Ej. PED-0002" style="width:110px;" />
+    <button id="btn-cargar" type="button">Cargar</button>
+    <button id="btn-crear-demo" type="button" class="sec">Crear PED-0002</button>
+    <button id="btn-imprimir" type="button" class="sec">Imprimir / PDF</button>
+
+    <select id="estado-pedido">
+      <option value="PENDIENTE">PENDIENTE</option>
+      <option value="ABONADO">ABONADO</option>
+      <option value="PAGADO">PAGADO</option>
+    </select>
+    <button id="btn-estado" type="button" class="sec">Guardar estado</button>
+
+    <input id="abono-monto" type="number" step="0.01" min="0.01" placeholder="Monto" style="width:95px;" />
+    <input id="abono-metodo" value="ZELLE" placeholder="Método" style="width:90px;" />
+    <input id="abono-nota" placeholder="Nota" style="width:120px;" />
+    <button id="btn-abono" type="button">Abonar</button>
+
+    <span id="status">Listo</span>
+  </div>
+
+  <div id="nota-wrap"></div>
+
+  <script type="module">
+    import {
+      guardarPedido,
+      cargarPedido,
+      actualizarEstadoPedido,
+      registrarAbono
+    } from "./supabase-pedidos.js";
+    import { renderNotaEntregaHTML } from "./nota-entrega.js";
+
+    const $id = document.getElementById("pedido-id");
+    const $wrap = document.getElementById("nota-wrap");
+    const $status = document.getElementById("status");
+    const $estado = document.getElementById("estado-pedido");
+    const $monto = document.getElementById("abono-monto");
+    const $metodo = document.getElementById("abono-metodo");
+    const $nota = document.getElementById("abono-nota");
+
+    const setStatus = (msg) => { $status.textContent = msg; };
+
+    async function verPedido(id) {
+      setStatus("Cargando...");
+      const pedido = await cargarPedido(id);
+      if (!pedido) {
+        $wrap.innerHTML = `<p style="padding:20px;">No se encontró el pedido <strong>${id}</strong>.</p>`;
+        setStatus("No encontrado");
+        return;
+      }
+      $estado.value = pedido.estado || "PENDIENTE";
+      $wrap.innerHTML = renderNotaEntregaHTML(pedido);
+      setStatus(`${pedido.id} · Saldo: ${Number(pedido.saldo).toFixed(2)}`);
+    }
+
+    document.getElementById("btn-cargar").addEventListener("click", () => {
+      verPedido($id.value.trim()).catch((e) => setStatus("Error: " + e.message));
+    });
+
+    document.getElementById("btn-crear-demo").addEventListener("click", async () => {
+      try {
+        setStatus("Guardando PED-0002...");
+        await guardarPedido({
+          id: "PED-0002",
+          fecha_despacho: "2026-12-21",
+          condicion_pago: "Credito 15 dias",
+          cliente: {
+            razon_social: "Cliente Prueba",
+            rif: "J-00000000-0",
+            direccion: "Barinas",
+            telefono: "0412-0000000"
+          },
+          items: [
+            { cantidad: 3, descripcion: "Thinner galon", precio_unit: 18 },
+            { cantidad: 5, descripcion: "Clavo acero 2\"", precio_unit: 6 }
+          ]
+        });
+        $id.value = "PED-0002";
+        await verPedido("PED-0002");
+      } catch (e) {
+        setStatus("Error: " + e.message);
+      }
+    });
+
+    document.getElementById("btn-estado").addEventListener("click", async () => {
+      try {
+        setStatus("Actualizando estado...");
+        await actualizarEstadoPedido($id.value.trim(), $estado.value);
+        await verPedido($id.value.trim());
+      } catch (e) {
+        setStatus("Error: " + e.message);
+      }
+    });
+
+    document.getElementById("btn-abono").addEventListener("click", async () => {
+      try {
+        setStatus("Registrando abono...");
+        const r = await registrarAbono({
+          pedidoId: $id.value.trim(),
+          monto: $monto.value,
+          metodo: $metodo.value.trim() || "EFECTIVO",
+          nota: $nota.value.trim()
+        });
+        $monto.value = "";
+        $nota.value = "";
+        await verPedido($id.value.trim());
+        setStatus(`Abono listo · Saldo: ${r.nuevoSaldo.toFixed(2)} (${r.nuevoEstado})`);
+      } catch (e) {
+        setStatus("Error: " + e.message);
+      }
+    });
+
+    document.getElementById("btn-imprimir").addEventListener("click", () => window.print());
+
+    verPedido($id.value).catch((e) => setStatus("Error: " + e.message));
+  </script>
+</body>
+</html>
