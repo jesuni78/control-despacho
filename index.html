@@ -244,7 +244,7 @@
         .map((tr) => ({
           descripcion: tr.querySelector(".it-desc").value.trim(),
           cantidad: parseFloat(tr.querySelector(".it-cant").value) || 0,
-          precio_unitario: parseFloat(tr.querySelector(".it-precio").value) || 0
+          precio_unit: parseFloat(tr.querySelector(".it-precio").value) || 0
         }))
         .filter((x) => x.descripcion && x.cantidad > 0);
 
@@ -271,7 +271,7 @@
         item: idx + 1,
         descripcion: it.descripcion,
         cantidad: it.cantidad,
-        precio_unitario: it.precio_unitario
+        precio_unit: it.precio_unit
       }));
       const { error: errIt } = await db.from("pedido_items").insert(rows);
       if (errIt) return ($npMsg.textContent = "Error ítems: " + errIt.message);
