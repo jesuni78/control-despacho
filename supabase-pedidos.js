@@ -1,168 +1,153 @@
-import { SUPABASE_CONFIG } from "./supabase-config.js";
+import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import * as cfg from "./supabase-config.js";
 
-const HEADERS = {
-  apikey: SUPABASE_CONFIG.publishableKey,
-  Authorization: `Bearer ${SUPABASE_CONFIG.publishableKey}`,
-  "Content-Type": "application/json",
-  Prefer: "return=representation"
-};
+const SUPABASE_URL =
+  cfg.SUPABASE_URL || cfg.supabaseUrl || cfg.url || window.SUPABASE_URL || "";
+const SUPABASE_KEY =
+  cfg.SUPABASE_ANON_KEY ||
+  cfg.SUPABASE_PUBLISHABLE_KEY ||
+  cfg.publishableKey ||
+  cfg.anonKey ||
+  cfg.key ||
+  window.SUPABASE_KEY ||
+  "";
 
-function calcularVencimiento(fechaDespacho, condicionPago) {
-  const diasMatch = String(condicionPago || "").match(/(\d+)\s*d[ií]as/i);
-  if (!diasMatch) return fechaDespacho;
-  const dias = Number(diasMatch[1]);
-  const d = new Date(`${fechaDespacho}T00:00:00`);
-  d.setDate(d.getDate() + dias);
-  return d.toISOString().slice(0, 10);
+const supabase =
+  cfg.supabase ||
+  cfg.sb ||
+  cfg.default ||
+  window.sb ||
+  createClient(SUPABASE_URL, SUPABASE_KEY);
+
+window.sb = supabase;
+
+async function obtenerClienteIdDemo() {
+  const { data, error } = await supabase
+    .from("clientes")
+    .select("id")
+    .limit(1)
+    .maybeSingle();
+  if (error) throw error;
+  if (data?.id) return data.id;
+
+  const { data: creado, error: errIns } = await supabase
+    .from("clientes")
+    .insert({
+      razon_social: "Cliente Prueba",
+      rif: "J-00000000-0",
+      direccion: "Barinas",
+      telefono: "0412-0000000"
+    })
+    .select("id")
+    .single();
+  if (errIns) throw errIns;
+  return creado.id;
 }
 
-export async function obtenerOrCrearCliente(cliente) {
-  const q = encodeURIComponent(cliente.rif);
-  const resGet = await fetch(
-    `${SUPABASE_CONFIG.url}/rest/v1/clientes?rif=eq.${q}&select=id,razon_social,rif,direccion,telefono`,
-    { headers: HEADERS }
-  );
-  if (!resGet.ok) throw new Error(await resGet.text());
-  const existentes = await resGet.json();
-  if (Array.isArray(existentes) && existentes.length > 0) {
-    return existentes[0];
+export async function guardarPedido(codigo = "PED-0002") {
+  const clienteId = await obtenerClienteIdDemo();
+  const hoy = new Date();
+  const fechaDespacho = hoy.toISOString().slice(0, 10);
+  const fechaVencimiento = new Date(hoy.getTime() + 15 * 86400000)
+    .toISOString()
+    .slice(0, 10);
+
+  const { error: errPed } = await supabase.from("pedidos").insert({
+    id: codigo,
+    cliente_id: clienteId,
+    fecha_despacho: fechaDespacho,
+    condicion_pago: "Credito 15 dias",
+    fecha_vencimiento: fechaVencimiento,
+    estado: "PENDIENTE"
+  });
+  if (errPed) throw errPed;
+
+  const items = [
+    {
+      pedido_id: codigo,
+      item: 1,
+      cantidad: 3,
+      descripcion: "Thinner galon",
+      precio_unitario: 18
+    },
+    {
+      pedido_id: codigo,
+      item: 2,
+      cantidad: 5,
+      descripcion: 'Clavo acero 2"',
+      precio_unitario: 6
+    }
+  ];
+
+  const { error: errItems } = await supabase.from("pedido_items").insert(items);
+  if (errItems) throw errItems;
+}
+
+export async function cargarPedido(codigo) {
+  const { data: pedido, error: errPed } = await supabase
+    .from("pedidos")
+    .select("*")
+    .eq("id", codigo)
+    .maybeSingle();
+  if (errPed) throw errPed;
+  if (!pedido) {
+    throw new Error(`No existe el pedido ${codigo}`);
   }
 
-  const resPost = await fetch(`${SUPABASE_CONFIG.url}/rest/v1/clientes`, {
-    method: "POST",
-    headers: HEADERS,
-    body: JSON.stringify([{
-      razon_social: cliente.razon_social,
-      rif: cliente.rif,
-      direccion: cliente.direccion,
-      telefono: cliente.telefono
-    }])
-  });
-  if (!resPost.ok) throw new Error(await resPost.text());
-  const creados = await resPost.json();
-  return creados[0];
+  const [{ data: cliente }, { data: items }, { data: abonos }] =
+    await Promise.all([
+      supabase
+        .from("clientes")
+        .select("*")
+        .eq("id", pedido.cliente_id)
+        .maybeSingle(),
+      supabase
+        .from("pedido_items")
+        .select("*")
+        .eq("pedido_id", codigo)
+        .order("item", { ascending: true }),
+      supabase
+        .from("pedido_abonos")
+        .select("*")
+        .eq("pedido_id", codigo)
+        .order("id", { ascending: true })
+    ]);
+
+  const subtotal = (items || []).reduce(
+    (acc, it) => acc + Number(it.cantidad || 0) * Number(it.precio_unitario || 0),
+    0
+  );
+  const totalAbonos = (abonos || []).reduce(
+    (acc, ab) => acc + Number(ab.monto || 0),
+    0
+  );
+  const saldo = Math.max(0, subtotal - totalAbonos);
+
+  return {
+    ...pedido,
+    cliente: cliente || {},
+    items: items || [],
+    abonos: abonos || [],
+    subtotal,
+    total: subtotal,
+    saldo
+  };
 }
 
-export async function guardarPedido({ id, cliente, fecha_despacho, condicion_pago, items }) {
-  const cli = await obtenerOrCrearCliente(cliente);
-
-  const itemsNormalizados = items.map((it, idx) => {
-    const cantidad = Number(it.cantidad);
-    const precio_unit = Number(it.precio_unit);
-    return {
-      pedido_id: id,
-      item: it.item ?? idx + 1,
-      cantidad,
-      descripcion: it.descripcion,
-      precio_unit,
-      subtotal: Number((cantidad * precio_unit).toFixed(2))
-    };
-  });
-
-  const total = Number(
-    itemsNormalizados.reduce((acc, it) => acc + it.subtotal, 0).toFixed(2)
-  );
-  const fecha_vencimiento = calcularVencimiento(fecha_despacho, condicion_pago);
-
-  const resPedido = await fetch(`${SUPABASE_CONFIG.url}/rest/v1/pedidos`, {
-    method: "POST",
-    headers: HEADERS,
-    body: JSON.stringify([{
-      id,
-      cliente_id: cli.id,
-      fecha_despacho,
-      condicion_pago,
-      fecha_vencimiento,
-      estado: "PENDIENTE",
-      total,
-      saldo: total
-    }])
-  });
-  if (!resPedido.ok) throw new Error(await resPedido.text());
-
-  const resItems = await fetch(`${SUPABASE_CONFIG.url}/rest/v1/pedido_items`, {
-    method: "POST",
-    headers: HEADERS,
-    body: JSON.stringify(itemsNormalizados)
-  });
-  if (!resItems.ok) throw new Error(await resItems.text());
-
-  return { id, total, fecha_vencimiento };
+export async function actualizarEstadoPedido(codigo, estado) {
+  const { error } = await supabase
+    .from("pedidos")
+    .update({ estado })
+    .eq("id", codigo);
+  if (error) throw error;
 }
 
-export async function cargarPedido(id) {
-  const select =
-    "id,fecha_despacho,condicion_pago,fecha_vencimiento,estado,total,saldo," +
-    "clientes(razon_social,rif,direccion,telefono)," +
-    "pedido_items(item,cantidad,descripcion,precio_unit,subtotal)," +
-    "pedido_abonos(id,monto,metodo,nota,creado_en)";
-
-  const res = await fetch(
-    `${SUPABASE_CONFIG.url}/rest/v1/pedidos?id=eq.${encodeURIComponent(id)}&select=${select}`,
-    {
-      headers: {
-        apikey: SUPABASE_CONFIG.publishableKey,
-        Authorization: `Bearer ${SUPABASE_CONFIG.publishableKey}`
-      }
-    }
-  );
-  if (!res.ok) throw new Error(await res.text());
-  const rows = await res.json();
-  return rows[0] || null;
-}
-
-export async function actualizarEstadoPedido(pedidoId, nuevoEstado) {
-  const res = await fetch(
-    `${SUPABASE_CONFIG.url}/rest/v1/pedidos?id=eq.${encodeURIComponent(pedidoId)}`,
-    {
-      method: "PATCH",
-      headers: HEADERS,
-      body: JSON.stringify({ estado: nuevoEstado })
-    }
-  );
-  if (!res.ok) throw new Error(await res.text());
-  const rows = await res.json();
-  return rows[0];
-}
-
-export async function registrarAbono({ pedidoId, monto, metodo = "EFECTIVO", nota = "" }) {
-  const montoNum = Number(monto);
-  if (!Number.isFinite(montoNum) || montoNum <= 0) {
-    throw new Error("El monto del abono debe ser mayor a 0.");
-  }
-
-  const pedido = await cargarPedido(pedidoId);
-  if (!pedido) throw new Error("Pedido no encontrado.");
-
-  const saldoActual = Number(pedido.saldo ?? pedido.total ?? 0);
-  if (montoNum > saldoActual + 0.0001) {
-    throw new Error(`El abono (${montoNum.toFixed(2)}) supera el saldo (${saldoActual.toFixed(2)}).`);
-  }
-
-  const nuevoSaldo = Number(Math.max(0, saldoActual - montoNum).toFixed(2));
-  const nuevoEstado = nuevoSaldo === 0 ? "PAGADO" : "ABONADO";
-
-  const resAbono = await fetch(`${SUPABASE_CONFIG.url}/rest/v1/pedido_abonos`, {
-    method: "POST",
-    headers: HEADERS,
-    body: JSON.stringify([{
-      pedido_id: pedidoId,
-      monto: montoNum,
-      metodo,
-      nota
-    }])
+export async function registrarAbono(codigo, monto, metodo = "ZELLE", nota = "") {
+  const { error } = await supabase.from("pedido_abonos").insert({
+    pedido_id: codigo,
+    monto,
+    metodo,
+    nota
   });
-  if (!resAbono.ok) throw new Error(await resAbono.text());
-
-  const resPedido = await fetch(
-    `${SUPABASE_CONFIG.url}/rest/v1/pedidos?id=eq.${encodeURIComponent(pedidoId)}`,
-    {
-      method: "PATCH",
-      headers: HEADERS,
-      body: JSON.stringify({ saldo: nuevoSaldo, estado: nuevoEstado })
-    }
-  );
-  if (!resPedido.ok) throw new Error(await resPedido.text());
-
-  return { pedidoId, nuevoSaldo, nuevoEstado };
+  if (error) throw error;
 }
