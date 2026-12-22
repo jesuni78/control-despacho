@@ -28,12 +28,18 @@ const supabase =
 
 window.sb = supabase;
 
+function toNum(val, fallback = 0) {
+  const n = Number(val);
+  return Number.isFinite(n) ? n : fallback;
+}
+
 async function obtenerClienteIdDemo() {
   const { data, error } = await supabase
     .from("clientes")
     .select("id")
     .limit(1)
     .maybeSingle();
+
   if (error) throw error;
   if (data?.id) return data.id;
 
@@ -47,47 +53,54 @@ async function obtenerClienteIdDemo() {
     })
     .select("id")
     .single();
+
   if (errIns) throw errIns;
   return creado.id;
 }
 
-export async function guardarPedido(codigo = "PED-0002") {
-  const clienteId = await obtenerClienteIdDemo();
-  const hoy = new Date();
-  const fechaDespacho = hoy.toISOString().slice(0, 10);
-  const fechaVencimiento = new Date(hoy.getTime() + 15 * 86400000)
-    .toISOString()
-    .slice(0, 10);
+function normalizarItemsPedido(codigo, items) {
+  const lista = Array.isArray(items) && items.length
+    ? items
+    : [
+        { item: 1, cantidad: 3, descripcion: "Thinner galon", precio_unit: 18 },
+        { item: 2, cantidad: 5, descripcion: 'Clavo acero 2"', precio_unit: 6 }
+      ];
 
-  const { error: errPed } = await supabase.from("pedidos").insert({
+  return lista.map((it, idx) => ({
+    pedido_id: codigo,
+    item: toNum(it.item, idx + 1),
+    cantidad: toNum(it.cantidad, 0),
+    descripcion: String(it.descripcion || "").trim(),
+    precio_unit: toNum(it.precio_unit ?? it.precio_unitario ?? it.precio, 0)
+  }));
+}
+
+export async function guardarPedido(codigo = "PED-0002", payload = {}) {
+  const clienteId = payload.cliente_id || (await obtenerClienteIdDemo());
+  const hoy = new Date();
+  const fechaDespacho = payload.fecha_despacho || hoy.toISOString().slice(0, 10);
+  const diasCredito = toNum(payload.dias_credito, 15);
+  const fechaVencimiento =
+    payload.fecha_vencimiento ||
+    new Date(hoy.getTime() + diasCredito * 86400000).toISOString().slice(0, 10);
+
+  const pedidoRow = {
     id: codigo,
     cliente_id: clienteId,
     fecha_despacho: fechaDespacho,
-    condicion_pago: "Credito 15 dias",
+    condicion_pago: payload.condicion_pago || `Credito ${diasCredito} dias`,
     fecha_vencimiento: fechaVencimiento,
-    estado: "PENDIENTE"
-  });
+    estado: payload.estado || "PENDIENTE"
+  };
+
+  const { error: errPed } = await supabase.from("pedidos").insert(pedidoRow);
   if (errPed) throw errPed;
 
-  const items = [
-    {
-      pedido_id: codigo,
-      item: 1,
-      cantidad: 3,
-      descripcion: "Thinner galon",
-      precio_unitario: 18
-    },
-    {
-      pedido_id: codigo,
-      item: 2,
-      cantidad: 5,
-      descripcion: 'Clavo acero 2"',
-      precio_unitario: 6
-    }
-  ];
-
+  const items = normalizarItemsPedido(codigo, payload.items);
   const { error: errItems } = await supabase.from("pedido_items").insert(items);
   if (errItems) throw errItems;
+
+  return { pedido: pedidoRow, items };
 }
 
 export async function cargarPedido(codigo) {
@@ -96,44 +109,57 @@ export async function cargarPedido(codigo) {
     .select("*")
     .eq("id", codigo)
     .maybeSingle();
+
   if (errPed) throw errPed;
   if (!pedido) {
     throw new Error(`No existe el pedido ${codigo}`);
   }
 
-  const [{ data: cliente }, { data: items }, { data: abonos }] =
-    await Promise.all([
-      supabase
-        .from("clientes")
-        .select("*")
-        .eq("id", pedido.cliente_id)
-        .maybeSingle(),
-      supabase
-        .from("pedido_items")
-        .select("*")
-        .eq("pedido_id", codigo)
-        .order("item", { ascending: true }),
-      supabase
-        .from("pedido_abonos")
-        .select("*")
-        .eq("pedido_id", codigo)
-        .order("id", { ascending: true })
-    ]);
+  const [
+    { data: cliente, error: errCli },
+    { data: items, error: errItems },
+    { data: abonos, error: errAbonos }
+  ] = await Promise.all([
+    supabase
+      .from("clientes")
+      .select("*")
+      .eq("id", pedido.cliente_id)
+      .maybeSingle(),
+    supabase
+      .from("pedido_items")
+      .select("*")
+      .eq("pedido_id", codigo)
+      .order("item", { ascending: true }),
+    supabase
+      .from("pedido_abonos")
+      .select("*")
+      .eq("pedido_id", codigo)
+      .order("id", { ascending: true })
+  ]);
 
-  const subtotal = (items || []).reduce(
-    (acc, it) => acc + Number(it.cantidad || 0) * Number(it.precio_unitario || 0),
-    0
-  );
-  const totalAbonos = (abonos || []).reduce(
-    (acc, ab) => acc + Number(ab.monto || 0),
-    0
-  );
+  if (errCli) throw errCli;
+  if (errItems) throw errItems;
+  if (errAbonos) throw errAbonos;
+
+  const itemsNormalizados = (items || []).map((it) => {
+    const precioUnit = toNum(it.precio_unit ?? it.precio_unitario ?? it.precio, 0);
+    const cantidad = toNum(it.cantidad, 0);
+    return {
+      ...it,
+      cantidad,
+      precio_unit: precioUnit,
+      subtotal: cantidad * precioUnit
+    };
+  });
+
+  const subtotal = itemsNormalizados.reduce((acc, it) => acc + it.subtotal, 0);
+  const totalAbonos = (abonos || []).reduce((acc, ab) => acc + toNum(ab.monto, 0), 0);
   const saldo = Math.max(0, subtotal - totalAbonos);
 
   return {
     ...pedido,
     cliente: cliente || {},
-    items: items || [],
+    items: itemsNormalizados,
     abonos: abonos || [],
     subtotal,
     total: subtotal,
@@ -146,15 +172,17 @@ export async function actualizarEstadoPedido(codigo, estado) {
     .from("pedidos")
     .update({ estado })
     .eq("id", codigo);
+
   if (error) throw error;
 }
 
 export async function registrarAbono(codigo, monto, metodo = "ZELLE", nota = "") {
   const { error } = await supabase.from("pedido_abonos").insert({
     pedido_id: codigo,
-    monto,
+    monto: toNum(monto, 0),
     metodo,
     nota
   });
+
   if (error) throw error;
 }
