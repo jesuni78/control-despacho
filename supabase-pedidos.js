@@ -33,6 +33,10 @@ function toNum(val, fallback = 0) {
   return Number.isFinite(n) ? n : fallback;
 }
 
+function round2(val) {
+  return Number(toNum(val, 0).toFixed(2));
+}
+
 async function obtenerClienteIdDemo() {
   const { data, error } = await supabase
     .from("clientes")
@@ -49,7 +53,7 @@ async function obtenerClienteIdDemo() {
       razon_social: "Cliente Prueba",
       rif: "J-00000000-0",
       direccion: "Barinas",
-      telefono: "0412-0000000"
+      telefono: "0412-0000000",
     })
     .select("id")
     .single();
@@ -59,20 +63,29 @@ async function obtenerClienteIdDemo() {
 }
 
 function normalizarItemsPedido(codigo, items) {
-  const lista = Array.isArray(items) && items.length
-    ? items
-    : [
-        { item: 1, cantidad: 3, descripcion: "Thinner galon", precio_unit: 18 },
-        { item: 2, cantidad: 5, descripcion: 'Clavo acero 2"', precio_unit: 6 }
-      ];
+  const baseDemo = [
+    { item: 1, cantidad: 3, descripcion: "Thinner galon", precio_unit: 18 },
+    { item: 2, cantidad: 5, descripcion: 'Clavo acero 2"', precio_unit: 6 },
+  ];
 
-  return lista.map((it, idx) => ({
-    pedido_id: codigo,
-    item: toNum(it.item, idx + 1),
-    cantidad: toNum(it.cantidad, 0),
-    descripcion: String(it.descripcion || "").trim(),
-    precio_unit: toNum(it.precio_unit ?? it.precio_unitario ?? it.precio, 0)
-  }));
+  const fuente = Array.isArray(items) && items.length ? items : baseDemo;
+  const filtrados = fuente.filter((it) => String(it?.descripcion || "").trim() !== "");
+  const lista = filtrados.length ? filtrados : baseDemo;
+
+  return lista.map((it, idx) => {
+    const cantidad = toNum(it.cantidad, 0);
+    const precioUnit = toNum(it.precio_unit ?? it.precio_unitario ?? it.precio, 0);
+    const subtotal = round2(cantidad * precioUnit);
+
+    return {
+      pedido_id: codigo,
+      item: toNum(it.item, idx + 1),
+      cantidad,
+      descripcion: String(it.descripcion || "").trim(),
+      precio_unit: precioUnit,
+      subtotal,
+    };
+  });
 }
 
 export async function guardarPedido(codigo = "PED-0002", payload = {}) {
@@ -90,7 +103,7 @@ export async function guardarPedido(codigo = "PED-0002", payload = {}) {
     fecha_despacho: fechaDespacho,
     condicion_pago: payload.condicion_pago || `Credito ${diasCredito} dias`,
     fecha_vencimiento: fechaVencimiento,
-    estado: payload.estado || "PENDIENTE"
+    estado: payload.estado || "PENDIENTE",
   };
 
   const { error: errPed } = await supabase.from("pedidos").insert(pedidoRow);
@@ -118,13 +131,9 @@ export async function cargarPedido(codigo) {
   const [
     { data: cliente, error: errCli },
     { data: items, error: errItems },
-    { data: abonos, error: errAbonos }
+    { data: abonos, error: errAbonos },
   ] = await Promise.all([
-    supabase
-      .from("clientes")
-      .select("*")
-      .eq("id", pedido.cliente_id)
-      .maybeSingle(),
+    supabase.from("clientes").select("*").eq("id", pedido.cliente_id).maybeSingle(),
     supabase
       .from("pedido_items")
       .select("*")
@@ -134,7 +143,7 @@ export async function cargarPedido(codigo) {
       .from("pedido_abonos")
       .select("*")
       .eq("pedido_id", codigo)
-      .order("id", { ascending: true })
+      .order("id", { ascending: true }),
   ]);
 
   if (errCli) throw errCli;
@@ -142,19 +151,28 @@ export async function cargarPedido(codigo) {
   if (errAbonos) throw errAbonos;
 
   const itemsNormalizados = (items || []).map((it) => {
-    const precioUnit = toNum(it.precio_unit ?? it.precio_unitario ?? it.precio, 0);
     const cantidad = toNum(it.cantidad, 0);
+    const precioUnit = toNum(it.precio_unit ?? it.precio_unitario ?? it.precio, 0);
+    const subtotal =
+      it.subtotal !== null && it.subtotal !== undefined
+        ? toNum(it.subtotal, round2(cantidad * precioUnit))
+        : round2(cantidad * precioUnit);
+
     return {
       ...it,
       cantidad,
       precio_unit: precioUnit,
-      subtotal: cantidad * precioUnit
+      subtotal,
     };
   });
 
-  const subtotal = itemsNormalizados.reduce((acc, it) => acc + it.subtotal, 0);
-  const totalAbonos = (abonos || []).reduce((acc, ab) => acc + toNum(ab.monto, 0), 0);
-  const saldo = Math.max(0, subtotal - totalAbonos);
+  const subtotal = round2(
+    itemsNormalizados.reduce((acc, it) => acc + toNum(it.subtotal, 0), 0)
+  );
+  const totalAbonos = round2(
+    (abonos || []).reduce((acc, ab) => acc + toNum(ab.monto, 0), 0)
+  );
+  const saldo = Math.max(0, round2(subtotal - totalAbonos));
 
   return {
     ...pedido,
@@ -163,7 +181,7 @@ export async function cargarPedido(codigo) {
     abonos: abonos || [],
     subtotal,
     total: subtotal,
-    saldo
+    saldo,
   };
 }
 
@@ -181,7 +199,7 @@ export async function registrarAbono(codigo, monto, metodo = "ZELLE", nota = "")
     pedido_id: codigo,
     monto: toNum(monto, 0),
     metodo,
-    nota
+    nota,
   });
 
   if (error) throw error;
