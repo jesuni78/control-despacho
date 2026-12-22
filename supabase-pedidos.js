@@ -2,7 +2,13 @@ import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import * as cfg from "./supabase-config.js";
 
 const SUPABASE_URL =
-  cfg.SUPABASE_URL || cfg.supabaseUrl || cfg.url || window.SUPABASE_URL || "";
+  cfg.SUPABASE_URL ||
+  cfg.supabaseUrl ||
+  cfg.url ||
+  cfg.SUPABASE_PROJECT_URL ||
+  window.SUPABASE_URL ||
+  "";
+
 const SUPABASE_KEY =
   cfg.SUPABASE_ANON_KEY ||
   cfg.SUPABASE_PUBLISHABLE_KEY ||
@@ -15,6 +21,7 @@ const SUPABASE_KEY =
 const supabase =
   cfg.supabase ||
   cfg.sb ||
+  cfg.supabaseClient ||
   cfg.default ||
   window.sb ||
   createClient(SUPABASE_URL, SUPABASE_KEY);
